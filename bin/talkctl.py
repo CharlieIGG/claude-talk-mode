@@ -452,7 +452,13 @@ def cmd_hook():
         mark_title(data.get("transcript_path"))
 
     if event == "UserPromptSubmit":
-        if (data.get("prompt") or "").lstrip().startswith("/talk"):
+        prompt = data.get("prompt") or ""
+        if prompt.lstrip().startswith("/talk"):
+            return 0
+        # Background agent reports and task notifications also arrive as prompts;
+        # they are not the user typing, so talk mode stays on.
+        if any(m in prompt for m in ("<agent-message", "<task-notification",
+                                     "Another Claude session sent a message")):
             return 0
         cmd_stop(quick=True, quiet=True)
         emit_context(event, "Talk mode was switched off because the user typed a "
