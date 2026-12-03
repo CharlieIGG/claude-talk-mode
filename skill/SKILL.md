@@ -12,10 +12,17 @@ with 🔊), so they can read it back later.
 
 Every command below uses the absolute path `__HF__`. Always call it that way.
 
+## Stop by keyboard
+
+If the user typed `/talk stop` (or `/talk off`, `/talk end`, `/talk exit`), do not
+start anything: run `__HF__/scripts/stop.sh` (harmless if talk mode is already off),
+confirm in one short line of text, and do not call `next_turn.sh` or `reply.sh`.
+
 ## Start (once)
 
 1. Run `__HF__/scripts/start.sh`. If it fails, explain why in text and stop.
 2. Greet briefly: `__HF__/bin/reply.sh "Talk mode is on. Go ahead. Say stop talk mode when you're done."`
+   In the chat, add one line: to stop from the keyboard, type `/talk stop`.
 
 ## The loop
 

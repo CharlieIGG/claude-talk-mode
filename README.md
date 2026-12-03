@@ -106,8 +106,8 @@ and settings, so re-run it if you move the folder.
   it as your turn, answers out loud and keeps listening. If Claude is waiting for you to
   speak, it picks up the typed message within a second; if it is busy, after its
   current step.
-- **Stop:** say "stop talk mode" (the microphone closes immediately), type "stop talk
-  mode" on its own, or stay silent for 10 minutes. Any of the other stop phrases in
+- **Stop:** say "stop talk mode" (the microphone closes immediately), type `/talk stop`
+  (or `/talk off`) or "stop talk mode" on its own, or stay silent for 10 minutes. Any of the other stop phrases in
   `config.json` works too, spoken or typed.
 - **Read what Claude said:** every spoken reply is also printed in the terminal, on a
   line starting with 🔊, right after Claude speaks it. Details that are better read than

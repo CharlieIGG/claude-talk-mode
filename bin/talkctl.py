@@ -56,6 +56,7 @@ SHOWN = RT / "to_show.jsonl"        # replies Claude spoke that the hook still h
 EXIT_MARK = "__TALK_EXIT__"
 TYPED_NOTE = ("(the user typed a message instead of speaking; it is shown to you right "
               "after this. Treat it as their turn. Talk mode stays on.)")
+STOP_ARGS = ("stop", "off", "end", "exit")   # /talk stop, /talk off, ...
 NOT_TYPED = ("<task-notification", "<agent-message", "Another Claude session sent a message")
 NO_SPEECH = "__NO_SPEECH__"
 SCRIPT_MARK = ROOT.name + "/"        # the checkout's folder name, whatever it is
@@ -533,6 +534,11 @@ def cmd_hook():
     if event == "UserPromptSubmit":
         prompt = data.get("prompt") or ""
         if prompt.lstrip().startswith("/talk"):
+            if prompt.split()[1:2] and prompt.split()[1].lower() in STOP_ARGS:
+                cmd_stop(quick=True, quiet=True)
+                emit_context(event, "Talk mode is off and the microphone is closed (the "
+                             "user typed /talk stop). Confirm in one short line of text; "
+                             "do not run start.sh, next_turn.sh or reply.sh.")
             return 0
         # Background agent reports and task notifications also arrive as prompts;
         # they are not the user typing, so talk mode stays on.
