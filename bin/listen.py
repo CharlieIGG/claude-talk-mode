@@ -37,10 +37,17 @@ RECALIBRATE_FRAMES = 167                   # ~5 s of quiet between turns, rechec
 SETTLE_FRAMES = 33                         # ~1 s ignored while a Bluetooth mic switches on
 STALL_S = 2.0                              # no audio for this long: reopen the mic
 PREROLL_FRAMES = 10                        # ~0.3 s kept before speech starts
+MAX_TURN_S = 60                            # a turn this long is cut and sent (steady noise keeps it open)
+ROOM_LOG_S = 60                            # how often the room level is logged
 
 # Whisper tends to invent these in silence or noise; drop them as whole turns.
 # Short real answers ("no", "ok", "yeah") must survive, so nothing else is dropped.
 JUNK = {"you", "thank you", "thanks for watching", "uh", "um", "hmm", "mm"}
+
+
+def log(msg):
+    """Listener log line with date and time, to line problems up with what happened."""
+    tc.log(time.strftime("%Y-%m-%d %H:%M:%S ") + msg)
 
 
 def rms(frame):
@@ -130,7 +137,7 @@ def close_source(proc):
         try:
             proc.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            tc.log("[listen] old microphone process won't exit, leaving it behind")
+            log("[listen] old microphone process won't exit, leaving it behind")
 
 
 def open_source(cfg, file_path):
@@ -139,7 +146,7 @@ def open_source(cfg, file_path):
     else:
         device = input_device(cfg)
         (tc.RT / "listen.device").write_text(device)
-        tc.log(f"[listen] microphone: {device}")
+        log(f"[listen] microphone: {device}")
         src = ["-f", "avfoundation", "-i", ":" + device]
     return subprocess.Popen(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", *src,
@@ -180,7 +187,7 @@ def transcribe(frames, cfg):
         try:
             return clean(json.loads(proc.stdout).get("text") or "")
         except ValueError:
-            tc.log(f"[listen] transcription failed: {proc.stdout[:120]} {proc.stderr[:120]}")
+            log(f"[listen] transcription failed: {proc.stdout[:120]} {proc.stderr[:120]}")
             return ""
     finally:
         path.unlink(missing_ok=True)
@@ -217,7 +224,7 @@ def main(argv):
             else:
                 tc.touch(tc.ON_SPEAKERS)
             if (name, phones) != last:
-                tc.log(f"[listen] output: {name}, talking over Claude "
+                log(f"[listen] output: {name}, talking over Claude "
                        + ("stops its voice" if phones else "is off (speakers, echo protection)"))
                 last = (name, phones)
             stopping.wait(OUTPUT_CHECK_S)
@@ -251,11 +258,11 @@ def main(argv):
             frames, interrupted = job
             text = transcribe(frames, cfg)
             if not text or is_junk(text):
-                tc.log("[listen] turn discarded as noise")
+                log("[listen] turn discarded as noise")
                 continue
             if said_alone(text, stop_phrases):
                 tc.request_stop("stop-phrase")
-                tc.log("[listen] stop phrase heard, closing the microphone")
+                log("[listen] stop phrase heard, closing the microphone")
                 stopping.set()
                 return
             # While Claude is busy, an interrupt phrase makes the hooks refuse its
@@ -265,52 +272,65 @@ def main(argv):
                 tc.INTERRUPT.write_text(text)
                 tc.play_cue("interrupt", cfg)
                 tc.touch(tc.LAST_HEARD)
-                tc.log("[listen] interrupt phrase heard, Claude's next tool call is refused")
+                log("[listen] interrupt phrase heard, Claude's next tool call is refused")
                 continue
             rec = {"ts": time.time(), "text": text, "interrupted": interrupted}
             with open(tc.INBOX, "a") as f:
                 f.write(json.dumps(rec) + "\n")
             tc.touch(tc.LAST_HEARD)
-            tc.log(f"[listen] utterance: {len(text)} chars")
+            log(f"[listen] utterance: {len(text)} chars")
     transcriber = threading.Thread(target=worker, daemon=True)
     transcriber.start()
 
     try:
-        if not file_path:                                  # skip the switch-on noise
-            for _ in range(SETTLE_FRAMES):
-                read_frame(proc.stdout, 5)
-        noise = [rms(f) for f in (read_frame(proc.stdout) for _ in range(CALIBRATE_FRAMES)) if f]
-        floor = sum(noise) / len(noise) if noise else 0.0
-        threshold = max(vad["min_threshold"], floor * vad["noise_multiplier"])
+        def calibrate(proc):
+            """Measure the room on a freshly opened microphone."""
+            if not file_path:                              # skip the switch-on noise
+                for _ in range(SETTLE_FRAMES):
+                    read_frame(proc.stdout, 5)
+            noise = [rms(f) for f in (read_frame(proc.stdout) for _ in range(CALIBRATE_FRAMES)) if f]
+            floor = sum(noise) / len(noise) if noise else 0.0
+            return max(vad["min_threshold"], floor * vad["noise_multiplier"]), floor
+
+        threshold, floor = calibrate(proc)
         (tc.RT / "listen.ready").write_text(f"{threshold:.4f}")
-        tc.log(f"[listen] ready: noise floor {floor:.4f}, threshold {threshold:.4f}")
+        log(f"[listen] ready: noise floor {floor:.4f}, threshold {threshold:.4f}")
         # The start-up measurement can catch a noisy moment (or the user already
         # talking) and leave the threshold too high for the whole session. So the
         # room is re-measured from the quiet between turns: the 10th percentile
         # ignores brief sounds, and the threshold follows the room up and down.
         quiet = []
 
+        def remeasure(proc, why):
+            new, floor = calibrate(proc)
+            log(f"[listen] {why}: noise floor {floor:.4f}, threshold {new:.4f}")
+            return new
+
         preroll, voiced = [], []
         triggered, interrupted = False, False
         speech_frames, silence = 0, 0
         n = 0
         loudest = 0.0
+        turn_loudest, turn_levels = 0.0, []
+        room_logged = time.time()
         reopened = []                                  # times the mic stream was reopened
         while not stopping.is_set():
             frame = read_frame(proc.stdout, None if file_path else STALL_S)
             if mic_changed.is_set():
                 mic_changed.clear()
-                tc.log("[listen] macOS switched the microphone, following it")
+                log("[listen] macOS switched the microphone, following it")
                 close_source(proc)
                 proc = open_source(cfg, file_path)
+                threshold, quiet = remeasure(proc, "new microphone"), []
                 preroll, voiced, triggered, speech_frames, silence = [], [], False, 0, 0
                 continue
             if frame is STALLED:
-                tc.log(f"[listen] no audio for {STALL_S:.0f}s, reopening the microphone")
+                log(f"[listen] no audio for {STALL_S:.0f}s, reopening the microphone")
                 close_source(proc)
                 proc = open_source(cfg, file_path)
                 if triggered:
-                    tc.log("[listen] turn dropped by the stall")
+                    log("[listen] turn dropped by the stall")
+                threshold, quiet = remeasure(proc, "microphone reopened"), []
                 preroll, voiced, triggered, speech_frames, silence = [], [], False, 0, 0
                 continue
             if frame is None and not file_path:
@@ -318,12 +338,13 @@ def main(argv):
                 # or go); reopen with whatever is now the default microphone.
                 reopened = [t for t in reopened if time.time() - t < 30] + [time.time()]
                 if len(reopened) > 5:
-                    tc.log("[listen] the microphone keeps closing, giving up")
+                    log("[listen] the microphone keeps closing, giving up")
                     break
-                tc.log("[listen] microphone stream ended (device change?), reopening")
+                log("[listen] microphone stream ended (device change?), reopening")
                 close_source(proc)
                 time.sleep(0.5)
                 proc = open_source(cfg, file_path)
+                threshold, quiet = remeasure(proc, "microphone reopened"), []
                 preroll, voiced, triggered, speech_frames, silence = [], [], False, 0, 0
                 continue
             if frame is None:
@@ -333,11 +354,11 @@ def main(argv):
                 if not tc.ACTIVE.exists():
                     break
                 if not tc.owner_alive():
-                    tc.log("[listen] the Claude Code session that started talk mode is gone, stopping")
+                    log("[listen] the Claude Code session that started talk mode is gone, stopping")
                     tc.request_stop("owner-gone")
                     break
                 if tc.age(tc.HEARTBEAT) > idle_s:
-                    tc.log("[listen] Claude Code has been quiet too long, stopping")
+                    log("[listen] Claude Code has been quiet too long, stopping")
                     tc.request_stop("idle")
                     break
 
@@ -355,23 +376,30 @@ def main(argv):
             level = rms(frame)
             loudest = max(loudest, level)
             loud = level >= threshold
+            if not file_path and time.time() - room_logged >= ROOM_LOG_S and len(quiet) >= 33:
+                room_logged = time.time()
+                log(f"[listen] room: quiet level {sorted(quiet)[len(quiet) // 10]:.4f}, "
+                    f"threshold {threshold:.4f}")
             if not triggered:
                 quiet = (quiet + [level])[-RECALIBRATE_FRAMES:]
                 if n % 33 == 0 and len(quiet) == RECALIBRATE_FRAMES:
                     floor = sorted(quiet)[RECALIBRATE_FRAMES // 10]
                     new = max(vad["min_threshold"], floor * vad["noise_multiplier"])
                     if abs(new - threshold) > 0.2 * threshold:
-                        tc.log(f"[listen] room re-measured: noise floor {floor:.4f}, "
+                        log(f"[listen] room re-measured: noise floor {floor:.4f}, "
                                f"threshold {threshold:.4f} -> {new:.4f}")
                         threshold = new
                 preroll = (preroll + [frame])[-PREROLL_FRAMES:]
                 if loud:
                     triggered, voiced, preroll = True, preroll, []
                     speech_frames, silence, interrupted = 1, 0, False
-                    tc.log("[listen] turn started")
+                    turn_loudest, turn_levels = level, [level]
+                    log("[listen] turn started")
                 continue
 
             voiced.append(frame)
+            turn_loudest = max(turn_loudest, level)
+            turn_levels.append(level)
             if loud:
                 speech_frames += 1
                 silence = 0
@@ -379,24 +407,39 @@ def main(argv):
                     tc.touch(tc.BARGED)
                     tc.kill(tc.read_pid(tc.SPEAKING))      # stop the voice mid-sentence
                     interrupted = True
-                    tc.log("[listen] user talked over the reply, voice stopped")
+                    log("[listen] user talked over the reply, voice stopped")
             else:
                 silence += 1
-                if silence >= silence_frames:
-                    tc.log(f"[listen] turn ended after {len(voiced) * FRAME_MS / 1000:.1f}s"
-                           + ("" if speech_frames >= min_speech_frames else " (too short, ignored)"))
-                    if speech_frames >= min_speech_frames:
-                        tc.play_cue("heard")               # instant "got it"; rereads config
-                        jobs.put((voiced, interrupted))
-                    triggered, voiced, speech_frames, silence = False, [], 0, 0
+            too_long = len(voiced) * FRAME_MS >= MAX_TURN_S * 1000
+            if silence >= silence_frames or too_long:
+                log(f"[listen] turn ended after {len(voiced) * FRAME_MS / 1000:.1f}s"
+                    + (" (too long, cut here)" if too_long else "")
+                    + f": speech {speech_frames * FRAME_MS} ms, loudest {turn_loudest:.4f}, "
+                    f"threshold {threshold:.4f}"
+                    + ("" if speech_frames >= min_speech_frames else " (too short, ignored)"))
+                if speech_frames >= min_speech_frames:
+                    tc.play_cue("heard")                   # instant "got it"; rereads config
+                    jobs.put((voiced, interrupted))
+                if too_long:
+                    # Steady noise never leaves the quiet between turns that the room
+                    # is measured from, so measure it from the cut turn itself (a long
+                    # stretch of real speech has low pauses and changes little).
+                    floor = sorted(turn_levels)[len(turn_levels) // 10]
+                    new = max(vad["min_threshold"], floor * vad["noise_multiplier"])
+                    if new != threshold:
+                        log(f"[listen] room re-measured from the long turn: noise floor "
+                            f"{floor:.4f}, threshold {threshold:.4f} -> {new:.4f}")
+                        threshold = new
+                    quiet = turn_levels[-RECALIBRATE_FRAMES:]   # older quiet is out of date
+                triggered, voiced, speech_frames, silence = False, [], 0, 0
         if file_path and triggered and speech_frames >= min_speech_frames:
             jobs.put((voiced, interrupted))                # recording ended mid-turn
     finally:
         close_source(proc)                                 # releases the microphone
         jobs.put(None)
         if "loudest" in locals():
-            tc.log(f"[listen] loudest sound {loudest:.4f} (speech counts from {threshold:.4f})")
-        tc.log("[listen] microphone closed")
+            log(f"[listen] loudest sound {loudest:.4f} (speech counts from {threshold:.4f})")
+        log("[listen] microphone closed")
     if file_path:                                          # let queued turns finish
         transcriber.join(timeout=60)
     return 0

@@ -201,6 +201,14 @@ active microphone, a double tap stays "next track".
   hearing you; check `audio.input_device`, your distance, and the microphone's input
   volume in System Settings > Sound > Input (`start.sh` warns below 50%; apps like Teams
   can lower it).
+- **It hears you less and less, e.g. after a noisy place:** every line in
+  `logs/listen.log` has a time. Each turn shows its speech length, its loudest level and
+  the threshold, and once a minute a "room:" line shows the quiet level and threshold.
+  A high threshold in a quiet room means the listener is at fault (restarting talk mode
+  fixes it); a low threshold with low "loudest" values means the microphone sends less
+  of your voice. Bluetooth earbuds filter noise themselves in call mode (a quiet level
+  of 0.0000 is their filter), and taking them out and back in resets that.
+  In steady noise a turn is cut after 60 seconds and the room is re-measured from it.
 - **Claude seems to stop listening:** look at the screen. Claude Code may be showing a
   permission prompt (you should hear the "approval" alert).
 - **Short sounds or last words missing on Bluetooth:** already handled with trailing
