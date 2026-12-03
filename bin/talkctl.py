@@ -49,6 +49,7 @@ KEYS_PID = RT / "keys.pid"          # the talkkeys keyboard watcher
 SERVER_PID = RT / "server.pid"      # only present if start.sh started the server
 STEP = RT / "step"                  # what Claude is doing right now, for spoken status updates
 INTERRUPT = RT / "interrupt"        # what the user said to interrupt Claude; cleared once Claude listens again
+SHOWN = RT / "to_show.jsonl"        # replies Claude spoke that the hook still has to print on screen
 
 EXIT_MARK = "__TALK_EXIT__"
 NO_SPEECH = "__NO_SPEECH__"
@@ -413,9 +414,34 @@ def cmd_key(action):
     return 0
 
 
-def emit_context(event, text):
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": event, "additionalContext": text}}))
+def emit_context(event, text, shown=None):
+    """Hook output. Claude Code reads one JSON object from stdout, so context for
+    Claude and text shown to the user must go out together."""
+    out = {}
+    if text:
+        out["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": text}
+    if shown:
+        out["systemMessage"] = shown
+    if out:
+        print(json.dumps(out))
+
+
+def take_shown():
+    """What Claude spoke with reply.sh since the last tool call, for the screen."""
+    if not SHOWN.exists():
+        return None
+    try:
+        lines = SHOWN.read_text().splitlines()
+        SHOWN.unlink()
+    except OSError:
+        return None
+    texts = []
+    for line in lines:
+        try:
+            texts.append(json.loads(line)["text"])
+        except (ValueError, KeyError, TypeError):
+            pass
+    return "\n".join("🔊 " + t for t in texts) or None
 
 
 def cmd_hook():
@@ -484,26 +510,33 @@ def cmd_hook():
 
     if event == "PostToolUse":
         if SCRIPT_MARK + "bin/next_turn.sh" in command or SCRIPT_MARK + "scripts/" in command:
+            if not data.get("agent_id"):    # e.g. reply.sh and next_turn.sh in one command
+                emit_context(event, None, take_shown())
             return 0
         if data.get("agent_id"):            # a subagent's tool call: leave it to the main loop
             return 0
         STEP.unlink(missing_ok=True)        # between tool calls Claude is thinking
+        shown = take_shown()                # the spoken reply, also printed on screen
         if INTERRUPT.exists():
             if SCRIPT_MARK + "bin/" not in command:   # reply.sh means it is being handled
-                emit_context(event, interrupt_note(bin_dir))
+                emit_context(event, interrupt_note(bin_dir), shown)
+            else:
+                emit_context(event, None, shown)
             return 0
         if STOP_FLAG.exists():
             emit_context(event, "The user ended talk mode by voice. Say a one-sentence "
                          f"goodbye with {bin_dir}/reply.sh, then run "
-                         f"{ROOT}/scripts/stop.sh and do not call next_turn.sh again.")
+                         f"{ROOT}/scripts/stop.sh and do not call next_turn.sh again.", shown)
             return 0
         records = take()
+        text = None
         if records:
-            emit_context(event, "While you were working, the user said (by voice): "
-                         f"\"{format_records(records)}\". Treat this as their newest "
-                         "instruction. If it changes or cancels what you are doing, "
-                         "stop and adjust now, and acknowledge it in one short sentence "
-                         f"with {bin_dir}/reply.sh.")
+            text = ("While you were working, the user said (by voice): "
+                    f"\"{format_records(records)}\". Treat this as their newest "
+                    "instruction. If it changes or cancels what you are doing, "
+                    "stop and adjust now, and acknowledge it in one short sentence "
+                    f"with {bin_dir}/reply.sh.")
+        emit_context(event, text, shown)
         return 0
 
     if event == "PermissionRequest":
@@ -557,7 +590,7 @@ def cmd_stop(quick=False, quiet=False):
     kill(read_pid(SPEAK_PID))
     kill(read_pid(KEYS_PID))
     kill(read_pid(SERVER_PID))
-    for p in (INBOX, OUTBOX, CURSOR, CURSOR_LOCK, STOP_FLAG, SPEAKING, BARGED, WORKING, INTERRUPT, STEP, CUE_AT, ON_SPEAKERS,
+    for p in (INBOX, OUTBOX, SHOWN, CURSOR, CURSOR_LOCK, STOP_FLAG, SPEAKING, BARGED, WORKING, INTERRUPT, STEP, CUE_AT, ON_SPEAKERS,
               PAUSED, KEYS_PID, TERMINAL_TTY, TITLE, OWNER_PID, LISTEN_PID, SPEAK_PID, SERVER_PID, HEARTBEAT, LAST_HEARD,
               RT / "listen.ready", RT / "listen.device", RT / "silent.aiff"):
         p.unlink(missing_ok=True)
@@ -588,7 +621,12 @@ def main(argv):
     if cmd == "wait":
         return cmd_wait(float(rest[0]) if rest else 100)
     if cmd == "reply":
-        return cmd_reply(" ".join(rest))
+        text = " ".join(rest).strip()
+        if text:                            # Claude's own replies only, not hook messages
+            RT.mkdir(parents=True, exist_ok=True)
+            with open(SHOWN, "a") as f:
+                f.write(json.dumps({"text": text}) + "\n")
+        return cmd_reply(text)
     if cmd == "hook":
         return cmd_hook()
     if cmd == "claim":

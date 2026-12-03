@@ -7,7 +7,8 @@ description: Hands-free voice conversation (talk mode). Listens to the user's mi
 
 The user is talking to you and listening to your answers, usually with headphones,
 often without looking at the screen. What they say arrives as transcribed text; what
-you pass to `reply.sh` is read aloud.
+you pass to `reply.sh` is read aloud and also printed on screen (a line starting
+with 🔊), so they can read it back later.
 
 Every command below uses the absolute path `__HF__`. Always call it that way.
 
@@ -26,8 +27,10 @@ Every command below uses the absolute path `__HF__`. Always call it that way.
    - `__TALK_EXIT__ ...`: the session is over; go to "Ending".
    - Anything else: the user's words. Lines starting with "(the user talked over your
      spoken reply)" mean they interrupted you; take that as a correction or a stop.
-3. Do what they asked with your normal tools. Write your normal, complete answer in the
-   chat as usual; the user may read it later.
+3. Do what they asked with your normal tools. Your spoken words appear on screen by
+   themselves, so do not repeat them in the chat. When the answer has details worth
+   reading but not hearing (names, numbers, links, a list, a draft), write those in the
+   chat before you speak.
 4. Then speak a short summary with `__HF__/bin/reply.sh "..."` and go back to step 1.
 
 While you work, anything new the user says is added to your context after each tool

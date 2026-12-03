@@ -104,6 +104,9 @@ and settings, so re-run it if you move the folder.
   a second and the next session can start it.
 - **Stop:** say "stop talk mode" (the microphone closes immediately), press Esc and then
   type anything, or stay silent for 10 minutes.
+- **Read what Claude said:** every spoken reply is also printed in the terminal, on a
+  line starting with 🔊, right after Claude speaks it. Details that are better read than
+  heard (names, numbers, links, lists) Claude writes in the chat as usual.
 - **Permission prompts:** if Claude Code asks for approval during talk mode, you hear a
   "Hero" sound and "I need your approval on the screen".
 - **Status / emergency stop** from any terminal: `bin/talkctl.py status`,
@@ -126,7 +129,9 @@ microphone ──ffmpeg──▶ listen.py ──(pause = end of turn)──▶ 
   It answers by calling `bin/reply.sh`. The `/talk` skill tells it to loop.
 - `hooks/talk-hook.sh` connects talk mode to Claude Code. It only acts in the session
   that started talk mode, and does nothing otherwise (about 12 ms per call):
-  - **PostToolUse:** passes on what you said while Claude was working.
+  - **PostToolUse:** passes on what you said while Claude was working, and prints
+    Claude's spoken reply on screen (`reply.sh` leaves it in `runtime/to_show.jsonl`;
+    the hook shows it as a `systemMessage`).
   - **Stop:** keeps Claude in the listening loop instead of ending its turn.
   - **UserPromptSubmit:** typing a message ends talk mode and closes the microphone.
   - **PermissionRequest:** makes approval prompts audible. It never answers them.
