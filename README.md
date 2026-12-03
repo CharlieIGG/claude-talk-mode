@@ -102,8 +102,13 @@ and settings, so re-run it if you move the folder.
   the first one still has talk mode on. If the session that owns talk mode ends in any
   way (crash, closed terminal, killed process), talk mode shuts itself down within about
   a second and the next session can start it.
-- **Stop:** say "stop talk mode" (the microphone closes immediately), press Esc and then
-  type anything, or stay silent for 10 minutes.
+- **Type instead of speaking:** typing a message does not end talk mode. Claude treats
+  it as your turn, answers out loud and keeps listening. If Claude is waiting for you to
+  speak, it picks up the typed message within a second; if it is busy, after its
+  current step.
+- **Stop:** say "stop talk mode" (the microphone closes immediately), type "stop talk
+  mode" on its own, or stay silent for 10 minutes. Any of the other stop phrases in
+  `config.json` works too, spoken or typed.
 - **Read what Claude said:** every spoken reply is also printed in the terminal, on a
   line starting with 🔊, right after Claude speaks it. Details that are better read than
   heard (names, numbers, links, lists) Claude writes in the chat as usual.
@@ -133,7 +138,10 @@ microphone ──ffmpeg──▶ listen.py ──(pause = end of turn)──▶ 
     Claude's spoken reply on screen (`reply.sh` leaves it in `runtime/to_show.jsonl`;
     the hook shows it as a `systemMessage`).
   - **Stop:** keeps Claude in the listening loop instead of ending its turn.
-  - **UserPromptSubmit:** typing a message ends talk mode and closes the microphone.
+  - **UserPromptSubmit:** a typed message becomes your turn and talk mode stays on;
+    a typed stop phrase on its own ends talk mode. While Claude waits in `next_turn.sh`,
+    it watches the session's transcript for Claude Code's "message queued" record, so a
+    typed message ends the wait at once instead of after up to 9 minutes.
   - **PermissionRequest:** makes approval prompts audible. It never answers them.
 
 ## Optional: earbud double tap = mute

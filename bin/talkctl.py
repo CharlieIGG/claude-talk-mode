@@ -16,6 +16,7 @@ Standard library only; runs on macOS's /usr/bin/python3 (3.9).
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -49,9 +50,13 @@ KEYS_PID = RT / "keys.pid"          # the talkkeys keyboard watcher
 SERVER_PID = RT / "server.pid"      # only present if start.sh started the server
 STEP = RT / "step"                  # what Claude is doing right now, for spoken status updates
 INTERRUPT = RT / "interrupt"        # what the user said to interrupt Claude; cleared once Claude listens again
+TRANSCRIPT = RT / "transcript"      # path of the owning session's transcript, to notice typing
 SHOWN = RT / "to_show.jsonl"        # replies Claude spoke that the hook still has to print on screen
 
 EXIT_MARK = "__TALK_EXIT__"
+TYPED_NOTE = ("(the user typed a message instead of speaking; it is shown to you right "
+              "after this. Treat it as their turn. Talk mode stays on.)")
+NOT_TYPED = ("<task-notification", "<agent-message", "Another Claude session sent a message")
 NO_SPEECH = "__NO_SPEECH__"
 SCRIPT_MARK = ROOT.name + "/"        # the checkout's folder name, whatever it is
 
@@ -169,6 +174,42 @@ def take():
         return records
 
 
+def typed_since(offset):
+    """Whether the user typed a message into the owning Claude Code session since
+    the transcript had `offset` bytes. Claude Code writes a queue-operation
+    "enqueue" record the moment a message is typed while a tool runs, and delivers
+    the message itself only after the tool finishes. Returns (typed, new_offset)."""
+    try:
+        path = TRANSCRIPT.read_text().strip()
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+    except (OSError, ValueError):
+        return False, offset
+    end = chunk.rfind(b"\n")
+    if end < 0:
+        return False, offset
+    for line in chunk[:end].splitlines():
+        if b'"queue-operation"' not in line or b'"enqueue"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        content = rec.get("content")
+        if rec.get("operation") == "enqueue" and not (
+                isinstance(content, str) and any(m in content for m in NOT_TYPED)):
+            return True, offset + end + 1
+    return False, offset + end + 1
+
+
+def transcript_size():
+    try:
+        return Path(TRANSCRIPT.read_text().strip()).stat().st_size
+    except (OSError, ValueError):
+        return None
+
+
 def format_records(records):
     out = []
     for rec in records:
@@ -187,6 +228,7 @@ def cmd_wait(timeout):
     WORKING.unlink(missing_ok=True)         # listening now, so no "working" ticks
     INTERRUPT.unlink(missing_ok=True)       # an interrupt is over once Claude listens
     STEP.unlink(missing_ok=True)
+    offset = transcript_size()
     while True:
         touch(HEARTBEAT)
         if STOP_FLAG.exists():
@@ -200,6 +242,15 @@ def cmd_wait(timeout):
         if not ACTIVE.exists() or not listener_alive():
             print(f"{EXIT_MARK} not-running")
             return 0
+        if offset is None:
+            offset = transcript_size()
+        else:
+            typed, offset = typed_since(offset)
+            if typed:
+                print(TYPED_NOTE)
+                touch(LAST_HEARD)
+                touch(WORKING)
+                return 0
         if age(LAST_HEARD) > idle_s:
             request_stop("idle")
             print(f"{EXIT_MARK} idle")
@@ -476,6 +527,8 @@ def cmd_hook():
 
     if event == "PreToolUse" and not data.get("agent_id"):
         mark_title(data.get("transcript_path"))
+        if data.get("transcript_path"):
+            TRANSCRIPT.write_text(data["transcript_path"])
 
     if event == "UserPromptSubmit":
         prompt = data.get("prompt") or ""
@@ -486,10 +539,21 @@ def cmd_hook():
         if any(m in prompt for m in ("<agent-message", "<task-notification",
                                      "Another Claude session sent a message")):
             return 0
-        cmd_stop(quick=True, quiet=True)
-        emit_context(event, "Talk mode was switched off because the user typed a "
-                     "message, and the microphone is now closed. Answer in text as "
-                     "usual; do not call next_turn.sh or reply.sh.")
+        # Typing does not end talk mode; only typing a stop phrase on its own does.
+        typed = " ".join(re.sub(r"[^a-z0-9]+", " ", prompt.lower()).split())
+        stop_phrases = [" ".join(re.sub(r"[^a-z0-9]+", " ", p.lower()).split())
+                        for p in load_config().get("stop_phrases", [])]
+        if typed in stop_phrases:
+            cmd_stop(quick=True, quiet=True)
+            emit_context(event, "The user typed a stop phrase, so talk mode is off and "
+                         "the microphone is closed. Confirm in one short line of text; "
+                         "do not call next_turn.sh or reply.sh.")
+            return 0
+        touch(LAST_HEARD)
+        emit_context(event, "The user typed this message instead of speaking. Talk "
+                     "mode stays on: handle it as their turn, speak a short reply with "
+                     f"{bin_dir}/reply.sh, then go back to {bin_dir}/next_turn.sh 540 "
+                     "with the Bash timeout set to 600000.")
         return 0
 
     if event == "PreToolUse":
@@ -590,7 +654,7 @@ def cmd_stop(quick=False, quiet=False):
     kill(read_pid(SPEAK_PID))
     kill(read_pid(KEYS_PID))
     kill(read_pid(SERVER_PID))
-    for p in (INBOX, OUTBOX, SHOWN, CURSOR, CURSOR_LOCK, STOP_FLAG, SPEAKING, BARGED, WORKING, INTERRUPT, STEP, CUE_AT, ON_SPEAKERS,
+    for p in (INBOX, OUTBOX, SHOWN, TRANSCRIPT, CURSOR, CURSOR_LOCK, STOP_FLAG, SPEAKING, BARGED, WORKING, INTERRUPT, STEP, CUE_AT, ON_SPEAKERS,
               PAUSED, KEYS_PID, TERMINAL_TTY, TITLE, OWNER_PID, LISTEN_PID, SPEAK_PID, SERVER_PID, HEARTBEAT, LAST_HEARD,
               RT / "listen.ready", RT / "listen.device", RT / "silent.aiff"):
         p.unlink(missing_ok=True)

@@ -25,6 +25,8 @@ Every command below uses the absolute path `__HF__`. Always call it that way.
 2. What it prints:
    - `__NO_SPEECH__`: nobody spoke; run it again straight away.
    - `__TALK_EXIT__ ...`: the session is over; go to "Ending".
+   - `(the user typed a message ...)`: they typed instead of speaking; their message
+     follows right after the command's output. Handle it like a spoken turn.
    - Anything else: the user's words. Lines starting with "(the user talked over your
      spoken reply)" mean they interrupted you; take that as a correction or a stop.
 3. Do what they asked with your normal tools. Your spoken words appear on screen by
@@ -47,8 +49,9 @@ instruction: if it changes or cancels the task, stop and adjust at once.
 
 ## Ending
 
-When `next_turn.sh` prints `__TALK_EXIT__`, when you are told the user ended talk mode,
-or when the user clearly says they are done: speak a one-sentence goodbye with
+Typing a message does not end talk mode: the user may type and still listen to your
+answers. Talk mode ends only when `next_turn.sh` prints `__TALK_EXIT__`, when you are
+told the user ended talk mode, or when the user clearly says they are done. Then speak a one-sentence goodbye with
 `reply.sh`, run `__HF__/scripts/stop.sh`, and do not call `next_turn.sh` again.
 
 ## Safety
