@@ -37,7 +37,8 @@ RECALIBRATE_FRAMES = 167                   # ~5 s of quiet between turns, rechec
 SETTLE_FRAMES = 33                         # ~1 s ignored while a Bluetooth mic switches on
 STALL_S = 2.0                              # no audio for this long: reopen the mic
 PREROLL_FRAMES = 10                        # ~0.3 s kept before speech starts
-MAX_TURN_S = 60                            # a turn this long is cut and sent (steady noise keeps it open)
+NOISE_TURN_S = 60                          # a turn this long with no pauses is steady noise: cut it
+MAX_TURN_S = 300                           # any turn is cut here (Whisper slows down on longer audio)
 ROOM_LOG_S = 60                            # how often the room level is logged
 
 # Whisper tends to invent these in silence or noise; drop them as whole turns.
@@ -208,7 +209,12 @@ def main(argv):
     min_speech_frames = max(1, vad["min_speech_ms"] // FRAME_MS)
     barge_frames = max(1, vad["barge_in_ms"] // FRAME_MS)
     tc.RT.mkdir(parents=True, exist_ok=True)
-    managed = tc.ACTIVE.exists() or not file_path   # under start.sh, not a bare test
+    if file_path and tc.ACTIVE.exists():
+        # A test replay would write its words into the live inbox as if the user
+        # had said them, and react to the live session's state.
+        log("[listen] talk mode is on; replay files only while it is off")
+        return 2
+    managed = not file_path                         # under start.sh, not a bare test
 
     proc = open_source(cfg, file_path)
     stopping = threading.Event()
@@ -410,7 +416,13 @@ def main(argv):
                     log("[listen] user talked over the reply, voice stopped")
             else:
                 silence += 1
-            too_long = len(voiced) * FRAME_MS >= MAX_TURN_S * 1000
+            # Speech has pauses between words that fall below the threshold (the
+            # earbuds send silence there); steady noise does not. So a long turn is
+            # only cut when even its quietest tenth is above the threshold.
+            turn_ms = len(voiced) * FRAME_MS
+            too_long = turn_ms >= MAX_TURN_S * 1000 or (
+                turn_ms >= NOISE_TURN_S * 1000 and n % 33 == 0
+                and sorted(turn_levels)[len(turn_levels) // 10] >= threshold)
             if silence >= silence_frames or too_long:
                 log(f"[listen] turn ended after {len(voiced) * FRAME_MS / 1000:.1f}s"
                     + (" (too long, cut here)" if too_long else "")
