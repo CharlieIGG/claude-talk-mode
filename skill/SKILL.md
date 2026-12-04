@@ -41,6 +41,9 @@ confirm in one short line of text, and do not call `next_turn.sh` or `reply.sh`.
    reading but not hearing (names, numbers, links, a list, a draft), write those in the
    chat before you speak.
 4. Then speak a short summary with `__HF__/bin/reply.sh "..."` and go back to step 1.
+   Run `reply.sh` as its own Bash call, never in the same command as `next_turn.sh`:
+   the text appears on screen only when the command ends, so a combined command
+   shows it after the user's next turn.
 
 While you work, anything new the user says is added to your context after each tool
 call ("While you were working, the user said ..."). Treat it as their latest

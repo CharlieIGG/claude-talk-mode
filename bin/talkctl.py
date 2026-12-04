@@ -563,6 +563,17 @@ def cmd_hook():
         return 0
 
     if event == "PreToolUse":
+        # reply.sh chained with next_turn.sh: the spoken text would reach the screen
+        # only after the user's next turn, because hook output waits for the command.
+        if (not data.get("agent_id") and SCRIPT_MARK + "bin/reply.sh" in command
+                and SCRIPT_MARK + "bin/next_turn.sh" in command):
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": event, "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"Run {bin_dir}/reply.sh as its own Bash call, then "
+                    f"{bin_dir}/next_turn.sh 540 as a separate call. In one command the "
+                    "reply only appears on screen after the user's next turn.")}}))
+            return 0
         # After an interrupt phrase, refuse everything but talk mode's own scripts.
         if SCRIPT_MARK + "bin/" in command or SCRIPT_MARK + "scripts/" in command:
             return 0
